@@ -1,0 +1,27 @@
+# This repo is public from the first push. Nothing secret may ever be tracked,
+# and the gitignore is written before any code so there is no window where it
+# could be.
+.env
+.env.*
+!.env.example
+
+# Private keys, in every shape a tool might leave one.
+*.key
+*.pem
+*.p12
+wallet.json
+
+# Agent Vault API keys and anything the vault hands back.
+.vault/
+vault-token*
+
+# Run state: session logs, screenshots of billing pages, card attempt history.
+# Screenshots of a logged-in billing page are as sensitive as the login itself.
+.cache/
+runs/
+screenshots/
+
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
