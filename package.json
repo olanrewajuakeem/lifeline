@@ -8,7 +8,9 @@
     "new-wallet": "tsx src/new-wallet.ts",
     "whoami": "tsx --env-file=.env src/whoami.ts",
     "typecheck": "tsc --noEmit",
-    "self-register": "tsx src/self-register.ts"
+    "self-register": "tsx src/self-register.ts",
+    "check": "tsx --env-file=.env src/run.ts",
+    "demo": "LIFELINE_COMPAT_LOG=.cache/demo-compat.jsonl tsx src/demo.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

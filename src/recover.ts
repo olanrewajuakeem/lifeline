@@ -74,7 +74,17 @@ export interface Recovery {
 export async function recover(
   sub: Subscription,
   cards: VaultCard[],
-  checkout: Checkout
+  checkout: Checkout,
+  /**
+   * Where observations go. Injected so a dry run — or a test — can decide
+   * nothing is worth remembering.
+   *
+   * This is not a convenience. A rehearsal that wrote its imagined outcomes
+   * into the real record would teach the router that a working card is dead,
+   * and the router would keep acting on it long after the rehearsal was
+   * forgotten. The default records; anything pretending must opt out.
+   */
+  remember: typeof record = record
 ): Promise<Recovery> {
   const out: Recovery = { merchant: sub.merchant, startedAt: new Date().toISOString(), steps: [], recovered: false }
 
@@ -108,7 +118,7 @@ export async function recover(
     }
 
     const outcome = classify(result.message)
-    record({ at: new Date().toISOString(), merchant: sub.merchant, cardId: card.id, outcome, detail: result.message })
+    remember({ at: new Date().toISOString(), merchant: sub.merchant, cardId: card.id, outcome, detail: result.message })
     out.steps.push({ kind: 'tried', card, outcome, message: result.message })
 
     if (outcome === 'accepted') {
