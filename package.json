@@ -10,7 +10,12 @@
     "typecheck": "tsc --noEmit",
     "self-register": "tsx src/self-register.ts",
     "check": "tsx --env-file=.env src/run.ts",
-    "demo": "LIFELINE_COMPAT_LOG=.cache/demo-compat.jsonl tsx src/demo.ts"
+    "demo": "LIFELINE_COMPAT_LOG=.cache/demo-compat.jsonl tsx src/demo.ts",
+    "catalog": "tsx --env-file=.env src/catalog.ts",
+    "recipes": "tsx --env-file=.env src/recipes.ts",
+    "peek": "tsx --env-file=.env src/peek.ts",
+    "swap": "tsx --env-file=.env src/swap.ts",
+    "verify": "tsx --env-file=.env src/verify.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
