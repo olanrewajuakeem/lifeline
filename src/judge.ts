@@ -45,13 +45,24 @@ const CELO_V1 = 'celo' as `${string}:${string}`
 /**
  * The model to ask.
  *
- * buy's own listing says only `maximo-atlas-1.3` is served. That is out of
- * date: sending it comes back with "the model 'maximo-atlas-1.4' has been
- * retired", naming `maximo-decisions-1` and `maximo-atlas-1.5` as current — so
- * the gateway is remapping versions behind the listing. Overridable, because
- * this will age again.
+ * This seller is currently unusable, and it is worth writing down why.
+ *
+ * The gateway accepts only `maximo-atlas-1.3`: anything else is refused with
+ * `model must be one of "maximo-atlas-1.3"`, for free. But 1.3 is remapped
+ * internally to 1.4, and the upstream answers `the model 'maximo-atlas-1.4'
+ * has been retired`, naming 1.5 and `maximo-decisions-1` as current. So the
+ * one value the gateway allows is the one the upstream refuses, and there is
+ * no string that works.
+ *
+ * Worse, that failure is charged: the gateway quotes and forwards before the
+ * upstream rejects, so the cent is gone. buy's listing says a bad model
+ * "costs nothing", which holds only for its own pre-quote check.
+ *
+ * Left pointing at 1.3 deliberately — that is what the gateway asks for, and
+ * the agent degrades correctly when it fails: `judge()` returns null and
+ * `classify()`'s own verdict stands. Overridable once this is fixed.
  */
-const MODEL = process.env.CENCORI_MODEL ?? 'maximo-atlas-1.5'
+const MODEL = process.env.CENCORI_MODEL ?? 'maximo-atlas-1.3'
 
 /** Listed at 0.01. Capped at three times that, so a repricing stops rather than surprises. */
 const MAX_ATOMIC = 30_000n
