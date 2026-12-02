@@ -16,7 +16,8 @@
     "peek": "tsx --env-file=.env src/peek.ts",
     "swap": "tsx --env-file=.env src/swap.ts",
     "verify": "tsx --env-file=.env src/verify.ts",
-    "judge": "tsx --env-file=.env src/judge.ts"
+    "judge": "tsx --env-file=.env src/judge.ts",
+    "site": "tsx src/site.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

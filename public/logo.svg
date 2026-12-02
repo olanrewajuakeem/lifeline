@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Lifeline">
+  <title>Lifeline</title>
+
+  <rect width="512" height="512" rx="104" fill="#0B1014"/>
+
+  <!--
+    A trace that flatlines and comes back.
+
+    The subscription is beating, the payment fails, the line goes flat — and
+    then one beat returns. The flat section is drawn dim and the recovery beat
+    bright, because the product is not the monitoring, it is the part after.
+  -->
+
+  <!-- the beats before, and the flat stretch where the payment failed -->
+  <path d="M64 256 H118 l18 -34 l20 68 l18 -34 H236"
+        fill="none" stroke="#7D8F9B" stroke-width="16"
+        stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- the flatline itself, dimmest: nothing is happening and nobody noticed -->
+  <path d="M236 256 H306"
+        fill="none" stroke="#1C262D" stroke-width="16" stroke-linecap="round"/>
+
+  <!-- the recovery: one beat, taller than the others, in the live colour -->
+  <path d="M306 256 l22 -74 l26 148 l22 -74 H448"
+        fill="none" stroke="#6EE7A8" stroke-width="18"
+        stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- where it resumes -->
+  <circle cx="448" cy="256" r="13" fill="#6EE7A8"/>
+</svg>
