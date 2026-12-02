@@ -14,6 +14,7 @@ import { appendFileSync, mkdirSync } from 'node:fs'
 import { recover, explain, type Checkout, type VaultCard } from './recover.js'
 import { SUBSCRIPTIONS, bySlug, type Subscription } from './subscriptions.js'
 import { cards, openBrowser, vaultCheckout } from './vault.js'
+import { judge, spentOnJudgement } from './judge.js'
 
 const RUNS = '.cache/runs.jsonl'
 
@@ -71,9 +72,12 @@ async function main() {
     // A dry run remembers nothing: its outcomes are invented, and the record
     // is the one thing in here that must stay true.
     const remember = dry ? () => {} : undefined
+    // A dry run buys nothing either: spending real money to rehearse would be
+    // a strange way to reassure someone about an agent that spends their money.
+    const ask = dry ? undefined : judge
 
     for (const sub of targets) {
-      const result = await recover(sub, available, checkout, remember)
+      const result = await recover(sub, available, checkout, remember, ask)
       console.log(explain(result, sub))
       console.log('')
 
@@ -86,6 +90,8 @@ async function main() {
         }
       }
     }
+    const paid = spentOnJudgement()
+    if (paid > 0) console.log(`  paid $${paid.toFixed(2)} on Celo for readings the agent could not make itself\n`)
   } finally {
     await browser?.close()
   }

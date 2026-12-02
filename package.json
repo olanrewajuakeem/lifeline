@@ -15,7 +15,8 @@
     "recipes": "tsx --env-file=.env src/recipes.ts",
     "peek": "tsx --env-file=.env src/peek.ts",
     "swap": "tsx --env-file=.env src/swap.ts",
-    "verify": "tsx --env-file=.env src/verify.ts"
+    "verify": "tsx --env-file=.env src/verify.ts",
+    "judge": "tsx --env-file=.env src/judge.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
@@ -26,6 +27,8 @@
     "@agentvault/playwright": "https://app.agentvault.io/sdk/agentvault-playwright.tgz",
     "@celo/attribution-tags": "^0.5.0",
     "@selfxyz/agent-sdk": "^0.3.1",
+    "@x402/evm": "^2.29.0",
+    "@x402/fetch": "^2.29.0",
     "viem": "^2.57.14"
   }
 }

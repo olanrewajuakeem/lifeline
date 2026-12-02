@@ -24,6 +24,35 @@ import type { Subscription } from './subscriptions.js'
 
 const ALLOW_REAL_CARD = process.env.LIFELINE_ALLOW_REAL_CARD === '1'
 
+/**
+ * Say what the agent is doing while it does it.
+ *
+ * Three runs failed identically with "could not sign in", which is true and
+ * useless: it does not distinguish a page that was never read from a field that
+ * was never found from a click that did nothing. Every one of those needs a
+ * different fix, and a round trip through a real browser to tell apart.
+ *
+ *   LIFELINE_DEBUG=1 npm run check -- spotify
+ */
+const debug = (msg: string) => {
+  if (process.env.LIFELINE_DEBUG === '1') console.log(`  [debug] ${msg}`)
+}
+
+/**
+ * Whether a sensitive value has been filled in this session.
+ *
+ * Once one has, the proxy refuses `snapshot()` for the rest of the session —
+ * `sensitive_data_blocked`, no retry. That is a deliberate containment: a page
+ * holding someone's real password or card number should not be readable by the
+ * agent that put it there.
+ *
+ * It means selector discovery is a one-shot, available only before the first
+ * fill, and everything after has to work from `observe()` and conventional
+ * selectors. Tracking it here keeps the code from making calls that cannot
+ * succeed, and from reading an empty result as "the page said nothing".
+ */
+let sealed = false
+
 export async function openBrowser(): Promise<SdkBrowser> {
   const browser = await chromium.launch()
   if (!browser.verificationOnly() && !ALLOW_REAL_CARD) {
@@ -54,37 +83,27 @@ export async function cards(url?: string): Promise<VaultCard[]> {
 }
 
 /**
- * Read the page as prose.
+ * Is anything matching this on the page?
  *
- * `snapshot()` returns an accessibility tree, and its bracketed attributes are
- * a trap: `[active]` is a widget state, not a subscription status, and matching
- * it once made this agent report a healthy subscription while it was sitting on
- * a login wall. Every `[...]` is stripped before any matching happens.
+ * The way to read a page once the session is sealed. `snapshot()` is refused
+ * after a sensitive value has been filled, but counting a locator is not —
+ * only *digit-testing* selectors are blocked, and none of these carry digits.
+ *
+ * So rather than reading the page and looking for words in it, the agent asks
+ * the page whether specific words are present. Less convenient, and it is the
+ * only thing that works on the one page that matters: the billing page, which
+ * can only be reached after signing in.
  */
-async function pageText(page: SdkPage): Promise<string> {
+async function present(page: SdkPage, selector: string): Promise<boolean> {
   try {
-    const tree = await page.snapshot({ depth: 30 })
-    const raw = typeof tree === 'string' ? tree : JSON.stringify(tree)
-    return raw
-      .replace(/\[[^\]]*\]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 6000)
+    return (await page.locator(selector).count()) > 0
   } catch {
-    return ''
+    return false
   }
 }
 
-/**
- * The fields on the page, with the selector each one actually takes.
- *
- * `snapshot({ selectors: true })` appends the selector a fill would use to
- * every field ref. That turns form-filling from "guess what Spotify calls its
- * email input" into "ask the page", which is the only version that survives
- * contact with a second merchant — and the registry has no recipe for any of
- * the sites this agent cares about, so there is no shortcut to borrow.
- */
 async function fields(page: SdkPage): Promise<{ line: string; selector: string }[]> {
+  if (sealed) return []
   const tree = String(await page.snapshot({ depth: 40, selectors: true }))
   const lines = tree.split('\n')
 
@@ -116,7 +135,16 @@ async function fields(page: SdkPage): Promise<{ line: string; selector: string }
 /** The first field whose description matches, or undefined when the page has none. */
 const pick = (fs: { line: string; selector: string }[], want: RegExp) => fs.find((f) => want.test(f.line))?.selector
 
-/** The login this subscription signs in with, matched by host rather than by name alone. */
+/**
+ * The login this subscription signs in with.
+ *
+ * Looked up against an **unscoped** catalog, deliberately. Narrowing by URL
+ * drops every login not registered for that exact page, and a subscription's
+ * billing page and its sign-in page are routinely different hosts —
+ * `www.spotify.com` versus `accounts.spotify.com`. Scoping the lookup to the
+ * billing URL made this agent report "no stored login" three times while the
+ * login sat right there in the vault.
+ */
 function loginFor(sub: Subscription, catalog: TokenCatalog): TokenCatalogLogin | undefined {
   const host = (() => {
     try {
@@ -147,7 +175,16 @@ function loginFor(sub: Subscription, catalog: TokenCatalog): TokenCatalogLogin |
 async function signInIfAsked(page: SdkPage, login: TokenCatalogLogin | undefined): Promise<boolean> {
   let seen = await page.observe()
   if (!seen.signInPrompt && !seen.identifierField && !seen.passwordField) return true
-  if (!login) return false
+
+  if (!login) {
+    debug('no stored login matched this subscription')
+    return false
+  }
+  debug(
+    `login "${login.label}" — email:${Boolean(login.tokens.email)} username:${Boolean(
+      login.tokens.username
+    )} totp:${Boolean(login.tokens.totp)}`
+  )
 
   const submit = async (fs: { line: string; selector: string }[]) => {
     const button = pick(fs, /button.*(continue|log ?in|sign ?in|next|submit)/i)
@@ -156,105 +193,206 @@ async function signInIfAsked(page: SdkPage, login: TokenCatalogLogin | undefined
     await page.waitForLoadState('networkidle').catch(() => {})
   }
 
+  /**
+   * Wait for the page to actually change, not for the network to go quiet.
+   *
+   * These sign-ins are single-page apps: `networkidle` fires while the old
+   * form is still on screen, which is how an earlier run reported
+   * `identifierField: true` moments after Spotify had already emailed a code.
+   * Poll what the page declares instead.
+   */
+  const settle = async (want: (o: Awaited<ReturnType<typeof page.observe>>) => boolean) => {
+    for (let i = 0; i < 10; i++) {
+      const o = await page.observe()
+      if (want(o)) return o
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return page.observe()
+  }
+
   const identifier = login.tokens.email ?? login.tokens.username
   if (identifier) {
     const fs = await fields(page)
+    debug(`${fs.length} field(s) with selectors: ${fs.map((f) => f.selector).join(', ') || '(none)'}`)
+
     const field = pick(fs, /(textbox|input).*(e-?mail|username|identifier|account)/i) ?? pick(fs, /textbox/i)
-    if (field) {
-      await page.fill(field, identifier).catch(() => {})
+    if (!field) {
+      debug('no identifier field matched — nothing to fill')
+    } else {
+      debug(`filling identifier into ${field}`)
+      const report = await page.fill(field, identifier).catch((e) => {
+        debug(`fill failed: ${e instanceof Error ? e.message : e}`)
+        return null
+      })
+      if (report) debug(`fill ok`)
+      // From here on the session is sealed: no more snapshots, no more
+      // selector discovery.
+      sealed = true
       await submit(fs)
+      seen = await settle((o) => o.passwordField || o.codeSent || o.accountControl || o.error)
+      debug(`after submit: ${JSON.stringify(seen)}`)
     }
   }
 
-  // Email-first pages only reveal the password after the identifier is
-  // accepted, so the page is re-read rather than assumed.
-  seen = await page.observe()
+  // Conventional selectors from here, since discovery is no longer available.
   if (seen.passwordField) {
-    const fs = await fields(page)
-    const field = pick(fs, /password/i)
-    if (field) {
-      await page.fill(field, login.tokens.password).catch(() => {})
-      await submit(fs)
-    }
+    debug('password step')
+    await page.fill('input[type="password"]', login.tokens.password).catch((e) => debug(`password fill failed: ${e}`))
+    await page.press('input[type="password"]', 'Enter').catch(() => {})
+    seen = await settle((o) => o.codeSent || o.accountControl || o.error || !o.passwordField)
+    debug(`after password: ${JSON.stringify(seen)}`)
   }
 
-  // An authenticator step is answered from the vault when the login has one,
-  // and handed back to the holder when it does not — never guessed at.
-  seen = await page.observe()
-  if (seen.codeSent && login.tokens.totp) {
-    const fs = await fields(page)
-    const field = pick(fs, /(one-?time|otp|code|verification)/i)
-    if (field) {
-      await page.fill(field, login.tokens.totp).catch(() => {})
-      await submit(fs)
+  if (seen.codeSent) {
+    if (login.tokens.totp) {
+      debug('authenticator step, answering from the vault')
+      await page.fill('input[autocomplete="one-time-code"]', login.tokens.totp).catch(() => {})
+      await page.press('input[autocomplete="one-time-code"]', 'Enter').catch(() => {})
+      seen = await settle((o) => o.accountControl || o.error || !o.codeSent)
+    } else {
+      // The site emailed or texted a code to the account holder. That code is
+      // theirs and the agent must not type one, so the page is handed over for
+      // them to finish — which is the designed outcome here, not a failure.
+      debug('a code was sent to the account holder; handing the page over')
+      const handoff = await page
+        .requestChallengeHandoff({ reason: 'owner_code' })
+        .catch((e) => {
+          debug(`handoff refused: ${e instanceof Error ? e.message : e}`)
+          return null
+        })
+      debug(`handoff: ${handoff ? JSON.stringify(handoff) : 'unavailable'}`)
+
+      // Why it failed matters to the person reading the report. "Could not
+      // tell" sends them looking for a bug; "you did not enter the code" tells
+      // them the agent worked and is waiting on them.
+      if (handoff && handoff.outcome !== 'solved' && handoff.outcome !== 'completed') {
+        lastSignInNote = `the login code was not entered (${handoff.outcome})`
+      } else if (!handoff) {
+        lastSignInNote = 'this site asked for a code and the handoff was unavailable'
+      }
+      seen = await page.observe()
     }
-    seen = await page.observe()
   }
 
   return seen.accountControl || (!seen.signInPrompt && !seen.passwordField)
 }
 
+/** Why the last sign-in did not complete, in words the holder would use. */
+let lastSignInNote: string | null = null
+
+
+/**
+ * Phrases that mean a subscription is in trouble, and phrases that mean it is fine.
+ *
+ * Asked of the page one at a time rather than matched against its text,
+ * because once a credential has been filled the page can no longer be read in
+ * bulk — only interrogated. Text selectors carry no digits, so they are not
+ * caught by the seal.
+ *
+ * Deliberately specific. "Active" on its own appears in accessibility markup,
+ * in cookie banners and in half the marketing copy on a billing page; matching
+ * it once had this agent reporting a healthy subscription while it sat on a
+ * login wall.
+ */
+const TROUBLE = [
+  'text=/payment (failed|declined|was not|problem|issue)/i',
+  'text=/update your payment/i',
+  'text=/past due/i',
+  "text=/couldn'?t (renew|charge|process)/i",
+  'text=/membership is paused/i',
+  'text=/billing (problem|issue)/i',
+]
+
+const HEALTHY = [
+  'text=/next (billing|payment)/i',
+  'text=/renews (on|automatically)/i',
+  'text=/your plan renews/i',
+  'text=/cancel (your )?(plan|subscription|membership)/i',
+]
+
+async function anyPresent(page: SdkPage, selectors: string[]): Promise<string | null> {
+  for (const s of selectors) if (await present(page, s)) return s
+  return null
+}
+
+/**
+ * A `Checkout` backed by the Agent Vault proxy.
+ *
+ * One page is used for every call, created on first use and kept. Opening a
+ * fresh context per call looked tidier and was wrong: the session that carries
+ * the sign-in is the context, so a new one means signing in again — and on a
+ * site that emails a code, that means interrupting the account holder a second
+ * time for no reason.
+ */
 export function vaultCheckout(browser: SdkBrowser): Checkout {
+  let page: SdkPage | null = null
+
+  const open = async (sub: Subscription): Promise<SdkPage> => {
+    if (page) return page
+    const context = await browser.newContext()
+    page = await context.newPage()
+    await page.goto(sub.loginUrl)
+    await page.waitForLoadState('networkidle').catch(() => {})
+    await signInIfAsked(page, loginFor(sub, await listTokens()))
+    return page
+  }
+
+  const billing = async (sub: Subscription): Promise<SdkPage> => {
+    const p = await open(sub)
+    await p.goto(sub.billingUrl)
+    await p.waitForLoadState('networkidle').catch(() => {})
+    return p
+  }
+
   return {
     async status(sub: Subscription) {
-      const context = await browser.newContext()
-      const page = await context.newPage()
-      try {
-        const catalog = await listTokens({ url: sub.billingUrl })
-        await page.goto(sub.loginUrl)
-        await page.waitForLoadState('networkidle').catch(() => {})
+      const p = await billing(sub)
 
-        const signedIn = await signInIfAsked(page, loginFor(sub, catalog))
-        if (!signedIn) {
-          // Not knowing is not the same as being broken. Saying "needs
-          // attention" here would send the agent trying cards at a page it
-          // never even reached.
-          return { active: true, message: 'Could not sign in — cannot tell whether this is active' }
-        }
-
-        await page.goto(sub.billingUrl)
-        await page.waitForLoadState('networkidle').catch(() => {})
-
-        const seen = await page.observe()
-        const text = await pageText(page)
-        const said = [...(seen.errorText ?? []), text].join(' ')
-
-        const failing =
-          /payment (failed|declined|problem|issue)|update your payment|past due|couldn'?t (renew|charge)|renew your/i.test(
-            said
-          )
-        const healthy = /next (billing|payment) (date|on)|renews on|your plan renews|current plan/i.test(said)
-
-        return { active: !failing && healthy, message: said.slice(0, 300) }
-      } finally {
-        await context.close()
+      const trouble = await anyPresent(p, TROUBLE)
+      if (trouble) {
+        debug(`trouble: ${trouble}`)
+        return { active: false, message: `the page says: ${trouble.replace(/^text=\/|\/i$/g, '')}` }
       }
+
+      const healthy = await anyPresent(p, HEALTHY)
+      if (healthy) {
+        debug(`healthy: ${healthy}`)
+        return { active: true, message: 'renewal is scheduled and no payment problem is shown' }
+      }
+
+      // Neither. Saying "broken" here would send the agent trying cards at a
+      // page it may simply not have understood.
+      const seen = await p.observe()
+      debug(`neither: ${JSON.stringify(seen)}`)
+      if (lastSignInNote) return { active: true, message: `not signed in — ${lastSignInNote}` }
+      return { active: true, message: 'could not tell — no payment problem found, and no renewal either' }
     },
 
-    async charge(sub: Subscription, _card: VaultCard): Promise<ChargeResult> {
-      const context = await browser.newContext()
-      const page = await context.newPage()
+    async charge(sub: Subscription, card: VaultCard): Promise<ChargeResult> {
       try {
-        const catalog = await listTokens({ url: sub.billingUrl })
-        await page.goto(sub.loginUrl)
-        await page.waitForLoadState('networkidle').catch(() => {})
-        await signInIfAsked(page, loginFor(sub, catalog))
-
-        await page.goto(sub.billingUrl)
-        await page.waitForLoadState('networkidle').catch(() => {})
+        const p = await billing(sub)
 
         // Ask before concluding anything. A 3-D Secure step, a one-time code or
         // a CAPTCHA means the card was never judged, so reading the page as a
         // decline would teach the record a lie about a card that may be fine.
-        const challenge = await page.detectChallenge().catch(() => null)
+        const challenge = await p.detectChallenge().catch(() => null)
         if (challenge?.detected) {
           const kind = challenge.type ?? challenge.types[0] ?? 'three_ds'
           return { message: `Interrupted by a ${kind} step before the card was judged`, challenge: { kind } }
         }
 
-        const seen = await page.observe()
-        const text = await pageText(page)
-        return { message: [...(seen.errorText ?? []), text].join(' ').slice(0, 2000) }
+        const seen = await p.observe()
+        const errors = seen.errorText ?? []
+        if (errors.length) return { message: errors.join(' ').slice(0, 2000) }
+
+        const trouble = await anyPresent(p, TROUBLE)
+        if (trouble) return { message: `still showing: ${trouble.replace(/^text=\/|\/i$/g, '')}` }
+
+        const healthy = await anyPresent(p, HEALTHY)
+        if (healthy) return { message: 'Payment successful — renewal is scheduled' }
+
+        debug(`charge with ${card.label}: page said nothing either way`)
+        return { message: '' }
       } catch (e) {
         // A proxy or network failure says nothing about the card, and must not
         // be recorded as if it did.
@@ -262,8 +400,6 @@ export function vaultCheckout(browser: SdkBrowser): Checkout {
           return { message: `Could not complete the attempt (${e.code})` }
         }
         throw e
-      } finally {
-        await context.close()
       }
     },
   }

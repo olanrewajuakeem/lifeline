@@ -55,6 +55,8 @@ export type Step =
   | { kind: 'handoff'; card: VaultCard; challenge: NonNullable<ChargeResult['challenge']> }
   | { kind: 'recovered'; card: VaultCard }
   | { kind: 'exhausted'; reason: string }
+  /** The agent could not read a merchant's wording, so it bought a reading. */
+  | { kind: 'bought'; question: string; answer: Outcome }
 
 export interface Recovery {
   merchant: string
@@ -84,7 +86,12 @@ export async function recover(
    * and the router would keep acting on it long after the rehearsal was
    * forgotten. The default records; anything pretending must opt out.
    */
-  remember: typeof record = record
+  remember: typeof record = record,
+  /**
+   * Where to buy a verdict the agent cannot reach itself. Injected so the
+   * decision stays testable offline and so a dry run never spends anything.
+   */
+  ask?: (message: string) => Promise<Outcome | null>
 ): Promise<Recovery> {
   const out: Recovery = { merchant: sub.merchant, startedAt: new Date().toISOString(), steps: [], recovered: false }
 
@@ -117,7 +124,19 @@ export async function recover(
       return out
     }
 
-    const outcome = classify(result.message)
+    // Regexes first, because they are free and they are right most of the
+    // time. Only when the agent genuinely cannot read the merchant's wording
+    // does it pay a cent for someone who can — so the spend scales with
+    // confusion rather than with work.
+    let outcome = classify(result.message)
+    if (outcome === 'unknown' && result.message.trim() && ask) {
+      const bought = await ask(result.message)
+      if (bought) {
+        out.steps.push({ kind: 'bought', question: result.message.slice(0, 120), answer: bought })
+        outcome = bought
+      }
+    }
+
     remember({ at: new Date().toISOString(), merchant: sub.merchant, cardId: card.id, outcome, detail: result.message })
     out.steps.push({ kind: 'tried', card, outcome, message: result.message })
 
@@ -154,6 +173,7 @@ export function explain(r: Recovery, sub: Subscription): string {
     if (s.kind === 'tried') lines.push(`  tried ${s.card.label} — ${s.outcome}: ${s.message}`)
     if (s.kind === 'handoff') lines.push(`  ${s.card.label} needs you: ${s.challenge.kind.toUpperCase()}`)
     if (s.kind === 'recovered') lines.push(`  recovered with ${s.card.label}`)
+    if (s.kind === 'bought') lines.push(`  asked what that meant (1c) — ${s.answer}`)
     if (s.kind === 'exhausted') lines.push(`  stopped — ${s.reason}`)
   }
   return lines.join('\n')
