@@ -9,6 +9,7 @@
     "whoami": "tsx --env-file=.env src/whoami.ts",
     "typecheck": "tsc --noEmit",
     "self-register": "tsx src/self-register.ts",
+    "human": "tsx --env-file=.env src/human-check.ts",
     "check": "tsx --env-file=.env src/run.ts",
     "demo": "LIFELINE_COMPAT_LOG=.cache/demo-compat.jsonl tsx src/demo.ts",
     "catalog": "tsx --env-file=.env src/catalog.ts",

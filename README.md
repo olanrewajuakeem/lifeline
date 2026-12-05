@@ -77,10 +77,42 @@ The wallet that sends every transaction is the same address that holds the ERC-8
 
 That proof is not decoration here. **This agent signs into people's accounts and puts cards into checkout forms** — the exact capability you would not hand to an anonymous requester. `wallet-free` registration, so Self generates the key and the agent's own address owns the soulbound NFT.
 
+### The proof is a gate, not a badge
+
+`src/human.ts` reads Self's registry on Celo mainnet (`0xaC3DF9ABf80d0F5c020C06B04Cced27763355944`) and decides whether the agent may act. It is called in the two places where something irreversible would otherwise begin:
+
+| where | what is refused |
+|---|---|
+| `openBrowser()` in `src/vault.ts` | the browser never launches, so no password and no card can be filled |
+| `judge()` in `src/judge.ts` | no money leaves the wallet |
+
+Four separate things have to hold, and each failure is reported as itself rather than as "not verified":
+
+- **`ownerOf(217)` is this wallet.** Otherwise the agent would be pointing at an identity it does not own — an agent id is just a number you can type into a config file.
+- **`hasHumanProof`.** A registered agent is not a proven one.
+- **`isProofFresh`.** A lapsed proof refuses and says when it lapsed.
+- **`getProofProvider(217) == selfProofProvider()`.** An agent id can carry a proof attested by an arbitrary provider contract, so "has a proof" is the wrong question; "has a proof from the provider we trust" is the right one.
+
+**It fails closed.** An RPC timeout or a reverted read refuses the session — it does not proceed and hope. The failure mode of failing open is a card going into a checkout on behalf of nobody, so this is the only defensible direction even though it means the agent stops when the chain is unreachable. There is deliberately no override flag: a gate with a bypass is a log line.
+
 ```sh
+npm run human                      # run the gate alone, print the verdict, exit non-zero if refused
 npm run self-register              # testnet rehearsal, mock passport
 npm run self-register -- --mainnet # the real one
 npm run verify -- 0x<hash>         # did that transaction carry the tag?
+```
+
+```
+  Self Agent ID gate
+  ------------------
+  agent id     217
+  registry     0xaC3DF9ABf80d0F5c020C06B04Cced27763355944
+  wallet       0xb353fc4A428C020A77c943428045286c4741a151
+
+  verdict      ALLOWED
+  owner        0xb353fc4A428C020A77c943428045286c4741a151 (same address that signs transactions)
+  proof        live, expires 2027-11-25 (354 days)
+  this human   1 agent(s) registered
 ```
 
 Verify the **first** transaction, before sending a second. An untagged transaction can never be credited, nothing reports an error when one goes out bare, and there is no backfill.

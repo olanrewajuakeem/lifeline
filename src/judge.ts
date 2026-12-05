@@ -30,6 +30,7 @@ import { ExactEvmScheme, toClientEvmSigner } from '@x402/evm'
 import { ExactEvmSchemeV1 } from '@x402/evm/v1'
 import { wrapFetchWithPaymentFromConfig } from '@x402/fetch'
 import { account, ATTRIBUTION_TAG } from './wallet.js'
+import { checkHuman } from './human.js'
 import type { Outcome } from './compat.js'
 
 const ENDPOINT = process.env.CENCORI_URL ?? 'https://gateway.usebuy.ai/cencori/v1/chat/completions'
@@ -120,6 +121,17 @@ Answer "unknown" rather than guess: a wrong "refused" costs the owner a working 
  */
 export async function judge(message: string): Promise<Outcome | null> {
   if (!message.trim()) return null
+
+  // No human behind the agent, no spending from its wallet.
+  //
+  // Returning null rather than throwing, because this one is recoverable: the
+  // agent keeps its own verdict and the run continues. A refused *session*
+  // (vault.ts) has to stop; a refused *purchase* only costs accuracy.
+  const human = await checkHuman()
+  if (!human.ok) {
+    console.error(`  [judge] not spending: ${human.reason} — ${human.detail}`)
+    return null
+  }
 
   try {
     const res = await paidFetch(ENDPOINT, {

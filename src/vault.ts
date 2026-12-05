@@ -21,6 +21,7 @@ import {
 } from '@agentvault/playwright'
 import type { Checkout, ChargeResult, VaultCard } from './recover.js'
 import type { Subscription } from './subscriptions.js'
+import { requireHuman } from './human.js'
 
 const ALLOW_REAL_CARD = process.env.LIFELINE_ALLOW_REAL_CARD === '1'
 
@@ -53,7 +54,24 @@ const debug = (msg: string) => {
  */
 let sealed = false
 
+/**
+ * Start a session, or refuse to.
+ *
+ * Two gates, in this order, because they fail in opposite directions:
+ *
+ * 1. **A human must stand behind the agent.** Checked before the browser
+ *    launches, not after, so a run without a live Self proof never reaches a
+ *    login form at all. Everything downstream of this line can type a password
+ *    into somebody's account, and the proof is the only thing distinguishing
+ *    this agent from an anonymous one asking for the same power. Read
+ *    `human.ts` for why it fails closed.
+ *
+ * 2. **The key must not be able to fill a real card.** Checked after launch,
+ *    because only a live session can say which mode the key is in.
+ */
 export async function openBrowser(): Promise<SdkBrowser> {
+  await requireHuman('opening a browser session that can fill passwords and card details')
+
   const browser = await chromium.launch()
   if (!browser.verificationOnly() && !ALLOW_REAL_CARD) {
     await browser.close()
